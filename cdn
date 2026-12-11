@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 GITHUB_USER="${CDN_USER:-mjball}"
@@ -10,6 +10,8 @@ REPO_URL="https://github.com/$GITHUB_USER/$REPO"
 MAX_BYTES=$((100 * 1024 * 1024))
 LIVE_TIMEOUT_SECONDS=300
 ALFRED_KEYWORD="${CDN_ALFRED_KEYWORD:-cdn}"
+LOG_FILE="$HOME/Library/Logs/cdn.log"
+DIED=3
 
 notify=false
 wait_for_live=true
@@ -42,8 +44,16 @@ show_notification() {
 die() {
   log "cdn: $*"
   show_notification "cdn failed" "$*"
-  exit 1
+  exit "$DIED"
 }
+
+on_error() {
+  if [[ "$1" == "$DIED" ]]; then exit "$DIED"; fi
+  if $notify; then die "\`$2\` failed; details in $LOG_FILE"; fi
+  die "\`$2\` failed"
+}
+
+trap 'on_error "$?" "$BASH_COMMAND"' ERR
 
 personal_token() { gh auth token -h github.com -u "$GITHUB_USER"; }
 
@@ -57,6 +67,7 @@ ensure_clone() {
     "!f() { test \"\$1\" = get && echo username=x-access-token && echo \"password=\$(gh auth token -h github.com -u $GITHUB_USER)\"; }; f"
   git -C "$CLONE_DIR" config user.email \
     "$(GH_TOKEN="$(personal_token)" gh api user --jq '"\(.id)+\(.login)@users.noreply.github.com"')"
+  git -C "$CLONE_DIR" config commit.gpgsign false
   git -C "$CLONE_DIR" sparse-checkout set --no-cone '/cdn' '/icon.png' '/README.md' '/.nojekyll'
   git -C "$CLONE_DIR" checkout -q main
 }
@@ -148,7 +159,9 @@ finder_selection() {
     -e 'paths as text' 2>/dev/null || true
 }
 
-format_megabytes() { awk -v bytes="$1" 'BEGIN { printf "%.1f MB", bytes / 1e6 }'; }
+format_size() {
+  awk -v bytes="$1" 'BEGIN { if (bytes < 1e6) printf "%d KB", (bytes + 999) / 1e3; else printf "%.1f MB", bytes / 1e6 }'
+}
 
 print_alfred_items() {
   local query="$1" candidates=() files=() file size total=0 title subtitle valid=true
@@ -173,11 +186,11 @@ print_alfred_items() {
     total=$((total + size))
     if (( size > MAX_BYTES )); then
       valid=false
-      subtitle="$(basename "$file") is $(format_megabytes "$size"), over GitHub's 100 MB limit"
+      subtitle="$(basename "$file") is $(format_size "$size"), over GitHub's 100 MB limit"
     fi
   done
   if (( ${#files[@]} == 1 )); then title="Upload $(basename "${files[0]}")"; else title="Upload ${#files[@]} files"; fi
-  $valid && subtitle="$(format_megabytes "$total") to ${BASE_URL#https://}, then copy the URL"
+  $valid && subtitle="$(format_size "$total") to ${BASE_URL#https://}, then copy the URL"
 
   jq -n --arg title "$title" --arg subtitle "$subtitle" --argjson valid "$valid" \
     '$ARGS.positional as $files | {items: [{
@@ -336,7 +349,12 @@ main() {
     case "$1" in
       -m|--markdown) markdown=true ;;
       -n|--no-wait) wait_for_live=false ;;
-      --notify) notify=true ;;
+      --notify)
+        notify=true
+        mkdir -p "$(dirname "$LOG_FILE")"
+        exec 2>>"$LOG_FILE"
+        log "--- $(date '+%F %T') cdn $*"
+        ;;
       --install-alfred) install_alfred; return ;;
       --alfred-items) print_alfred_items "${2:-}"; return ;;
       -h|--help) usage; return ;;
