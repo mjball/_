@@ -9,6 +9,7 @@ BASE_URL="https://$GITHUB_USER.github.io/$REPO"
 REMOTE_URL="https://github.com/$GITHUB_USER/$REPO.git"
 MAX_BYTES=$((100 * 1024 * 1024))
 LIVE_TIMEOUT_SECONDS=300
+ALFRED_KEYWORD="${GIFHOST_ALFRED_KEYWORD:-cdn}"
 
 notify=false
 wait_for_live=true
@@ -26,6 +27,8 @@ $BASE_URL/... URLs to the clipboard, and waits until GitHub Pages serves them.
   -n, --no-wait         return without waiting for Pages to deploy
       --notify          show macOS notifications (the Alfred workflow uses this)
       --install-alfred  build the Alfred workflow and open it for import
+      --alfred-items [PATH]
+                        print Alfred results for PATH or the Finder selection
 EOF
 }
 
@@ -134,11 +137,61 @@ upload() {
   fi
 }
 
+finder_selection() {
+  osascript \
+    -e 'tell application "Finder" to set picked to selection as alias list' \
+    -e 'set paths to {}' \
+    -e 'repeat with f in picked' \
+    -e 'set end of paths to POSIX path of f' \
+    -e 'end repeat' \
+    -e "set AppleScript's text item delimiters to linefeed" \
+    -e 'paths as text' 2>/dev/null || true
+}
+
+format_megabytes() { awk -v bytes="$1" 'BEGIN { printf "%.1f MB", bytes / 1e6 }'; }
+
+print_alfred_items() {
+  local query="$1" candidates=() files=() file size total=0 title subtext valid=true
+  if [[ -n "$query" ]]; then
+    candidates=("${query/#\~/$HOME}")
+  else
+    while IFS= read -r file; do candidates+=("$file"); done < <(finder_selection)
+  fi
+  for file in "${candidates[@]+"${candidates[@]}"}"; do
+    [[ -f "$file" ]] && files+=("$file")
+  done
+
+  if (( ${#files[@]} == 0 )); then
+    if [[ -n "$query" ]]; then title="No file at $query"; else title="Select a file in Finder"; fi
+    jq -n --arg title "$title" --arg keyword "$ALFRED_KEYWORD" \
+      '{items: [{valid: false, title: $title, subtext: "or type a path after \($keyword)"}]}'
+    return
+  fi
+
+  for file in "${files[@]}"; do
+    size="$(stat -f%z "$file")"
+    total=$((total + size))
+    if (( size > MAX_BYTES )); then
+      valid=false
+      subtext="$(basename "$file") is $(format_megabytes "$size"), over GitHub's 100 MB limit"
+    fi
+  done
+  if (( ${#files[@]} == 1 )); then title="Upload $(basename "${files[0]}")"; else title="Upload ${#files[@]} files"; fi
+  $valid && subtext="$(format_megabytes "$total") to ${BASE_URL#https://}, then copy the URL"
+
+  jq -n --arg title "$title" --arg subtext "$subtext" --argjson valid "$valid" \
+    '$ARGS.positional as $files | {items: [{
+      title: $title, subtext: $subtext, valid: $valid, arg: $files, quicklookurl: $files[0],
+      mods: {shift: {valid: $valid, arg: $files, subtext: "Copy ![](url) markdown instead", variables: {gifhost_markdown: "1"}}}
+    }]}' --args "${files[@]}"
+}
+
 install_alfred() {
-  local self build trigger_uid script_uid
+  local self build trigger_uid keyword_uid script_uid
   self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
   build="$(mktemp -d)"
   trigger_uid="A2AF531B-D7E1-4B29-8219-C3FBC6DB02E7"
+  keyword_uid="EF023102-B72F-41DE-90A6-996319EB239C"
   script_uid="49491346-BC68-4B94-A1AB-7FC8637C940D"
   cat >"$build/info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -161,9 +214,43 @@ install_alfred() {
         <key>vitoclose</key><false/>
       </dict>
     </array>
+    <key>$keyword_uid</key>
+    <array>
+      <dict>
+        <key>destinationuid</key><string>$script_uid</string>
+        <key>modifiers</key><integer>0</integer>
+        <key>modifiersubtext</key><string></string>
+        <key>vitoclose</key><false/>
+      </dict>
+    </array>
   </dict>
   <key>objects</key>
   <array>
+    <dict>
+      <key>type</key><string>alfred.workflow.input.scriptfilter</string>
+      <key>uid</key><string>$keyword_uid</string>
+      <key>version</key><integer>3</integer>
+      <key>config</key>
+      <dict>
+        <key>alfredfiltersresults</key><false/>
+        <key>argumenttreatemptyqueryasnil</key><true/>
+        <key>argumenttype</key><integer>1</integer>
+        <key>escaping</key><integer>0</integer>
+        <key>keyword</key><string>$ALFRED_KEYWORD</string>
+        <key>queuedelaycustom</key><integer>3</integer>
+        <key>queuedelayimmediatelyinitially</key><true/>
+        <key>queuedelaymode</key><integer>0</integer>
+        <key>queuemode</key><integer>1</integer>
+        <key>runningsubtext</key><string>Reading the Finder selection...</string>
+        <key>script</key><string>"$self" --alfred-items "\$1"</string>
+        <key>scriptargtype</key><integer>1</integer>
+        <key>scriptfile</key><string></string>
+        <key>subtext</key><string>Upload the Finder selection, or a path you type</string>
+        <key>title</key><string>Upload to GitHub Pages</string>
+        <key>type</key><integer>0</integer>
+        <key>withspace</key><true/>
+      </dict>
+    </dict>
     <dict>
       <key>type</key><string>alfred.workflow.trigger.action</string>
       <key>uid</key><string>$trigger_uid</string>
@@ -196,7 +283,7 @@ install_alfred() {
         <key>concurrently</key><false/>
         <key>escaping</key><integer>0</integer>
         <key>queuemode</key><integer>1</integer>
-        <key>script</key><string>"$self" --notify "\$@"</string>
+        <key>script</key><string>"$self" --notify \${gifhost_markdown:+--markdown} "\$@"</string>
         <key>scriptargtype</key><integer>1</integer>
         <key>scriptfile</key><string></string>
         <key>type</key><integer>0</integer>
@@ -207,6 +294,8 @@ install_alfred() {
   <dict>
     <key>$trigger_uid</key>
     <dict><key>xpos</key><real>50</real><key>ypos</key><real>50</real></dict>
+    <key>$keyword_uid</key>
+    <dict><key>xpos</key><real>50</real><key>ypos</key><real>200</real></dict>
     <key>$script_uid</key>
     <dict><key>xpos</key><real>300</real><key>ypos</key><real>50</real></dict>
   </dict>
@@ -227,6 +316,7 @@ main() {
       -n|--no-wait) wait_for_live=false ;;
       --notify) notify=true ;;
       --install-alfred) install_alfred; return ;;
+      --alfred-items) print_alfred_items "${2:-}"; return ;;
       -h|--help) usage; return ;;
       --) shift; files+=("$@"); break ;;
       -*) usage >&2; exit 2 ;;
