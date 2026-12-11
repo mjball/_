@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+GITHUB_USER="${GIFHOST_USER:-mjball}"
+REPO="${GIFHOST_REPO:-_}"
+CLONE_DIR="${GIFHOST_DIR:-$HOME/.local/share/gifhost/$REPO}"
+BASE_URL="https://$GITHUB_USER.github.io/$REPO"
+REMOTE_URL="https://github.com/$GITHUB_USER/$REPO.git"
+MAX_BYTES=$((100 * 1024 * 1024))
+LIVE_TIMEOUT_SECONDS=300
+
+notify=false
+wait_for_live=true
+markdown=false
+
+usage() {
+  cat <<EOF
+Usage: gifhost [options] FILE...
+       gifhost --install-alfred
+
+Commits files to $REMOTE_URL, copies their
+$BASE_URL/... URLs to the clipboard, and waits until GitHub Pages serves them.
+
+  -m, --markdown        copy ![](url) instead of the bare URL
+  -n, --no-wait         return without waiting for Pages to deploy
+      --notify          show macOS notifications (the Alfred workflow uses this)
+      --install-alfred  build the Alfred workflow and open it for import
+EOF
+}
+
+log() { printf '%s\n' "$*" >&2; }
+
+show_notification() {
+  $notify || return 0
+  osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' -e 'end run' "$1" "$2" >/dev/null
+}
+
+die() {
+  log "gifhost: $*"
+  show_notification "gifhost failed" "$*"
+  exit 1
+}
+
+personal_token() { gh auth token -h github.com -u "$GITHUB_USER"; }
+
+ensure_clone() {
+  [[ -d "$CLONE_DIR/.git" ]] && return
+  log "Cloning $REMOTE_URL into $CLONE_DIR"
+  mkdir -p "$(dirname "$CLONE_DIR")"
+  git clone -q --filter=blob:none --no-checkout "$REMOTE_URL" "$CLONE_DIR"
+  git -C "$CLONE_DIR" config credential.helper ''
+  git -C "$CLONE_DIR" config --add credential.helper \
+    "!f() { test \"\$1\" = get && echo username=x-access-token && echo \"password=\$(gh auth token -h github.com -u $GITHUB_USER)\"; }; f"
+  git -C "$CLONE_DIR" config user.email \
+    "$(GH_TOKEN="$(personal_token)" gh api user --jq '"\(.id)+\(.login)@users.noreply.github.com"')"
+  git -C "$CLONE_DIR" sparse-checkout set --no-cone '/gifhost' '/README.md' '/.nojekyll'
+  git -C "$CLONE_DIR" checkout -q main
+}
+
+acquire_lock() {
+  local lock="$CLONE_DIR.lock" attempts=0
+  until mkdir "$lock" 2>/dev/null; do
+    (( attempts++ < 240 )) || die "another upload holds $lock; remove it if none is running"
+    sleep 0.5
+  done
+  trap "rmdir '$lock'" EXIT
+}
+
+published_name() {
+  local file="$1" base ext slug digest
+  base="$(basename "$file")"
+  [[ "$base" == *.* ]] || die "$base has no extension, so Pages can't pick a content type"
+  ext="$(tr '[:upper:]' '[:lower:]' <<<"${base##*.}")"
+  slug="$(iconv -f UTF-8 -t ASCII//TRANSLIT <<<"${base%.*}" 2>/dev/null \
+    | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//' || true)"
+  digest="$(shasum -a 256 "$file" | cut -c1-7)"
+  printf '%s-%s.%s' "${slug:-file}" "$digest" "$ext"
+}
+
+wait_until_live() {
+  local url deadline=$((SECONDS + LIVE_TIMEOUT_SECONDS))
+  log "Waiting for GitHub Pages to deploy..."
+  for url in "$@"; do
+    until [[ "$(curl -sI -o /dev/null -w '%{http_code}' "$url?cachebust=$RANDOM$SECONDS")" == 200 ]]; do
+      (( SECONDS < deadline )) \
+        || die "Pages still isn't serving $url after ${LIVE_TIMEOUT_SECONDS}s; see https://github.com/$GITHUB_USER/$REPO/actions"
+      sleep 3
+    done
+  done
+  log "Live."
+}
+
+upload() {
+  local files=("$@") names=() urls=() clip=() new=() file size i
+  for file in "${files[@]}"; do
+    [[ -f "$file" ]] || die "no such file: $file"
+    size="$(stat -f%z "$file")"
+    (( size <= MAX_BYTES )) || die "$(basename "$file") is $((size / 1048576)) MB, and GitHub rejects files over 100 MB"
+    names+=("$(published_name "$file")")
+  done
+
+  ensure_clone
+  acquire_lock
+  git -C "$CLONE_DIR" pull -q --ff-only
+
+  for i in "${!files[@]}"; do
+    if ! git -C "$CLONE_DIR" cat-file -e "HEAD:${names[i]}" 2>/dev/null; then
+      cp "${files[i]}" "$CLONE_DIR/${names[i]}"
+      git -C "$CLONE_DIR" add --sparse -- "${names[i]}"
+      new+=("${names[i]}")
+    fi
+    urls+=("$BASE_URL/${names[i]}")
+    if $markdown; then clip+=("![](${urls[i]})"); else clip+=("${urls[i]}"); fi
+  done
+
+  if (( ${#new[@]} )); then
+    git -C "$CLONE_DIR" commit -q -m "Add ${new[*]}"
+    git -C "$CLONE_DIR" push -q origin HEAD:main
+    git -C "$CLONE_DIR" sparse-checkout reapply
+  fi
+
+  (IFS=$'\n'; printf '%s' "${clip[*]}") | pbcopy
+  printf '%s\n' "${urls[@]}"
+
+  if (( ${#new[@]} == 0 )); then
+    show_notification "gifhost" "Already uploaded. URL copied."
+  elif $wait_for_live; then
+    show_notification "gifhost" "URL copied. Waiting for GitHub Pages to deploy..."
+    wait_until_live "${urls[@]}"
+    show_notification "gifhost" "Live: ${urls[0]}"
+  else
+    show_notification "gifhost" "URL copied. Pages will serve it in about a minute."
+  fi
+}
+
+install_alfred() {
+  local self build trigger_uid script_uid
+  self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+  build="$(mktemp -d)"
+  trigger_uid="A2AF531B-D7E1-4B29-8219-C3FBC6DB02E7"
+  script_uid="49491346-BC68-4B94-A1AB-7FC8637C940D"
+  cat >"$build/info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>bundleid</key><string>com.$GITHUB_USER.gifhost</string>
+  <key>name</key><string>gifhost</string>
+  <key>description</key><string>Upload images and videos to GitHub Pages and copy the hotlink</string>
+  <key>createdby</key><string>$GITHUB_USER</string>
+  <key>version</key><string>1.0</string>
+  <key>connections</key>
+  <dict>
+    <key>$trigger_uid</key>
+    <array>
+      <dict>
+        <key>destinationuid</key><string>$script_uid</string>
+        <key>modifiers</key><integer>0</integer>
+        <key>modifiersubtext</key><string></string>
+        <key>vitoclose</key><false/>
+      </dict>
+    </array>
+  </dict>
+  <key>objects</key>
+  <array>
+    <dict>
+      <key>type</key><string>alfred.workflow.trigger.action</string>
+      <key>uid</key><string>$trigger_uid</string>
+      <key>version</key><integer>1</integer>
+      <key>config</key>
+      <dict>
+        <key>acceptsmulti</key><integer>1</integer>
+        <key>filetypes</key>
+        <array>
+          <string>public.image</string>
+          <string>public.movie</string>
+        </array>
+        <key>name</key><string>Upload to GitHub Pages</string>
+        <key>subtext</key><string>Copy a hotlink under ${BASE_URL#https://}</string>
+      </dict>
+    </dict>
+    <dict>
+      <key>type</key><string>alfred.workflow.action.script</string>
+      <key>uid</key><string>$script_uid</string>
+      <key>version</key><integer>2</integer>
+      <key>config</key>
+      <dict>
+        <key>concurrently</key><false/>
+        <key>escaping</key><integer>0</integer>
+        <key>queuemode</key><integer>1</integer>
+        <key>script</key><string>"$self" --notify "\$@"</string>
+        <key>scriptargtype</key><integer>1</integer>
+        <key>scriptfile</key><string></string>
+        <key>type</key><integer>0</integer>
+      </dict>
+    </dict>
+  </array>
+  <key>uidata</key>
+  <dict>
+    <key>$trigger_uid</key>
+    <dict><key>xpos</key><real>50</real><key>ypos</key><real>50</real></dict>
+    <key>$script_uid</key>
+    <dict><key>xpos</key><real>300</real><key>ypos</key><real>50</real></dict>
+  </dict>
+</dict>
+</plist>
+EOF
+  plutil -lint -s "$build/info.plist" || die "generated an invalid info.plist in $build"
+  (cd "$build" && zip -q gifhost.alfredworkflow info.plist)
+  open "$build/gifhost.alfredworkflow"
+  log "Opened $build/gifhost.alfredworkflow; click Import in Alfred."
+}
+
+main() {
+  local files=() alfred_files
+  while (( $# )); do
+    case "$1" in
+      -m|--markdown) markdown=true ;;
+      -n|--no-wait) wait_for_live=false ;;
+      --notify) notify=true ;;
+      --install-alfred) install_alfred; return ;;
+      -h|--help) usage; return ;;
+      --) shift; files+=("$@"); break ;;
+      -*) usage >&2; exit 2 ;;
+      *) IFS=$'\t' read -r -a alfred_files <<<"$1"; files+=("${alfred_files[@]}") ;;
+    esac
+    shift
+  done
+  (( ${#files[@]} )) || { usage >&2; exit 2; }
+  upload "${files[@]}"
+}
+
+main "$@"
