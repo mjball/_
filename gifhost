@@ -173,8 +173,15 @@ install_alfred() {
         <key>acceptsmulti</key><integer>1</integer>
         <key>filetypes</key>
         <array>
-          <string>public.image</string>
-          <string>public.movie</string>
+          <string>com.compuserve.gif</string>
+          <string>public.png</string>
+          <string>public.jpeg</string>
+          <string>public.heic</string>
+          <string>org.webmproject.webp</string>
+          <string>public.svg-image</string>
+          <string>public.mpeg-4</string>
+          <string>com.apple.quicktime-movie</string>
+          <string>org.webmproject.webm</string>
         </array>
         <key>name</key><string>Upload to GitHub Pages</string>
         <key>subtext</key><string>Copy a hotlink under ${BASE_URL#https://}</string>
