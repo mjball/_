@@ -2,14 +2,14 @@
 set -euo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
-GITHUB_USER="${GIFHOST_USER:-mjball}"
-REPO="${GIFHOST_REPO:-_}"
-CLONE_DIR="${GIFHOST_DIR:-$HOME/.local/share/gifhost/$REPO}"
+GITHUB_USER="${CDN_USER:-mjball}"
+REPO="${CDN_REPO:-_}"
+CLONE_DIR="${CDN_DIR:-$HOME/.local/share/cdn/$REPO}"
 BASE_URL="https://$GITHUB_USER.github.io/$REPO"
-REMOTE_URL="https://github.com/$GITHUB_USER/$REPO.git"
+REPO_URL="https://github.com/$GITHUB_USER/$REPO"
 MAX_BYTES=$((100 * 1024 * 1024))
 LIVE_TIMEOUT_SECONDS=300
-ALFRED_KEYWORD="${GIFHOST_ALFRED_KEYWORD:-cdn}"
+ALFRED_KEYWORD="${CDN_ALFRED_KEYWORD:-cdn}"
 
 notify=false
 wait_for_live=true
@@ -17,10 +17,10 @@ markdown=false
 
 usage() {
   cat <<EOF
-Usage: gifhost [options] FILE...
-       gifhost --install-alfred
+Usage: cdn [options] FILE...
+       cdn --install-alfred
 
-Commits files to $REMOTE_URL, copies their
+Commits files to $REPO_URL, copies their
 $BASE_URL/... URLs to the clipboard, and waits until GitHub Pages serves them.
 
   -m, --markdown        copy ![](url) instead of the bare URL
@@ -40,8 +40,8 @@ show_notification() {
 }
 
 die() {
-  log "gifhost: $*"
-  show_notification "gifhost failed" "$*"
+  log "cdn: $*"
+  show_notification "cdn failed" "$*"
   exit 1
 }
 
@@ -49,15 +49,15 @@ personal_token() { gh auth token -h github.com -u "$GITHUB_USER"; }
 
 ensure_clone() {
   [[ -d "$CLONE_DIR/.git" ]] && return
-  log "Cloning $REMOTE_URL into $CLONE_DIR"
+  log "Cloning $REPO_URL into $CLONE_DIR"
   mkdir -p "$(dirname "$CLONE_DIR")"
-  git clone -q --filter=blob:none --no-checkout "$REMOTE_URL" "$CLONE_DIR"
+  git clone -q --filter=blob:none --no-checkout "$REPO_URL.git" "$CLONE_DIR"
   git -C "$CLONE_DIR" config credential.helper ''
   git -C "$CLONE_DIR" config --add credential.helper \
     "!f() { test \"\$1\" = get && echo username=x-access-token && echo \"password=\$(gh auth token -h github.com -u $GITHUB_USER)\"; }; f"
   git -C "$CLONE_DIR" config user.email \
     "$(GH_TOKEN="$(personal_token)" gh api user --jq '"\(.id)+\(.login)@users.noreply.github.com"')"
-  git -C "$CLONE_DIR" sparse-checkout set --no-cone '/gifhost' '/README.md' '/.nojekyll'
+  git -C "$CLONE_DIR" sparse-checkout set --no-cone '/cdn' '/icon.png' '/README.md' '/.nojekyll'
   git -C "$CLONE_DIR" checkout -q main
 }
 
@@ -87,7 +87,7 @@ wait_until_live() {
   for url in "$@"; do
     until [[ "$(curl -sI -o /dev/null -w '%{http_code}' "$url?cachebust=$RANDOM$SECONDS")" == 200 ]]; do
       (( SECONDS < deadline )) \
-        || die "Pages still isn't serving $url after ${LIVE_TIMEOUT_SECONDS}s; see https://github.com/$GITHUB_USER/$REPO/actions"
+        || die "Pages still isn't serving $url after ${LIVE_TIMEOUT_SECONDS}s; see $REPO_URL/actions"
       sleep 3
     done
   done
@@ -127,13 +127,13 @@ upload() {
   printf '%s\n' "${urls[@]}"
 
   if (( ${#new[@]} == 0 )); then
-    show_notification "gifhost" "Already uploaded. URL copied."
+    show_notification "cdn" "Already uploaded. URL copied."
   elif $wait_for_live; then
-    show_notification "gifhost" "URL copied. Waiting for GitHub Pages to deploy..."
+    show_notification "cdn" "URL copied. Waiting for GitHub Pages to deploy..."
     wait_until_live "${urls[@]}"
-    show_notification "gifhost" "Live: ${urls[0]}"
+    show_notification "cdn" "Live: ${urls[0]}"
   else
-    show_notification "gifhost" "URL copied. Pages will serve it in about a minute."
+    show_notification "cdn" "URL copied. Pages will serve it in about a minute."
   fi
 }
 
@@ -151,7 +151,7 @@ finder_selection() {
 format_megabytes() { awk -v bytes="$1" 'BEGIN { printf "%.1f MB", bytes / 1e6 }'; }
 
 print_alfred_items() {
-  local query="$1" candidates=() files=() file size total=0 title subtext valid=true
+  local query="$1" candidates=() files=() file size total=0 title subtitle valid=true
   if [[ -n "$query" ]]; then
     candidates=("${query/#\~/$HOME}")
   else
@@ -164,7 +164,7 @@ print_alfred_items() {
   if (( ${#files[@]} == 0 )); then
     if [[ -n "$query" ]]; then title="No file at $query"; else title="Select a file in Finder"; fi
     jq -n --arg title "$title" --arg keyword "$ALFRED_KEYWORD" \
-      '{items: [{valid: false, title: $title, subtext: "or type a path after \($keyword)"}]}'
+      '{items: [{valid: false, title: $title, subtitle: "or type a path after \($keyword)"}]}'
     return
   fi
 
@@ -173,36 +173,49 @@ print_alfred_items() {
     total=$((total + size))
     if (( size > MAX_BYTES )); then
       valid=false
-      subtext="$(basename "$file") is $(format_megabytes "$size"), over GitHub's 100 MB limit"
+      subtitle="$(basename "$file") is $(format_megabytes "$size"), over GitHub's 100 MB limit"
     fi
   done
   if (( ${#files[@]} == 1 )); then title="Upload $(basename "${files[0]}")"; else title="Upload ${#files[@]} files"; fi
-  $valid && subtext="$(format_megabytes "$total") to ${BASE_URL#https://}, then copy the URL"
+  $valid && subtitle="$(format_megabytes "$total") to ${BASE_URL#https://}, then copy the URL"
 
-  jq -n --arg title "$title" --arg subtext "$subtext" --argjson valid "$valid" \
+  jq -n --arg title "$title" --arg subtitle "$subtitle" --argjson valid "$valid" \
     '$ARGS.positional as $files | {items: [{
-      title: $title, subtext: $subtext, valid: $valid, arg: $files, quicklookurl: $files[0],
-      mods: {shift: {valid: $valid, arg: $files, subtext: "Copy ![](url) markdown instead", variables: {gifhost_markdown: "1"}}}
+      title: $title, subtitle: $subtitle, valid: $valid, arg: $files,
+      icon: {path: $files[0]}, quicklookurl: $files[0],
+      mods: {shift: {valid: $valid, arg: $files, subtitle: "Copy ![](url) markdown instead", variables: {cdn_markdown: "1"}}}
     }]}' --args "${files[@]}"
 }
 
 install_alfred() {
-  local self build trigger_uid keyword_uid script_uid
+  local self build author trigger_uid keyword_uid script_uid
   self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
   build="$(mktemp -d)"
+  author="$(GH_TOKEN="$(personal_token)" gh api user --jq '.name // .login')"
   trigger_uid="A2AF531B-D7E1-4B29-8219-C3FBC6DB02E7"
   keyword_uid="EF023102-B72F-41DE-90A6-996319EB239C"
   script_uid="49491346-BC68-4B94-A1AB-7FC8637C940D"
+  cp "$(dirname "$(readlink -f "$self")")/icon.png" "$build/icon.png" \
+    || die "icon.png is missing next to $(readlink -f "$self")"
   cat >"$build/info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>bundleid</key><string>com.$GITHUB_USER.gifhost</string>
-  <key>name</key><string>gifhost</string>
-  <key>description</key><string>Upload images and videos to GitHub Pages and copy the hotlink</string>
-  <key>createdby</key><string>$GITHUB_USER</string>
-  <key>version</key><string>1.0</string>
+  <key>bundleid</key><string>com.$GITHUB_USER.cdn</string>
+  <key>name</key><string>cdn</string>
+  <key>description</key><string>Upload images and videos to GitHub Pages and copy a hotlink</string>
+  <key>category</key><string>Tools</string>
+  <key>createdby</key><string>$author</string>
+  <key>webaddress</key><string>$REPO_URL</string>
+  <key>version</key><string>1.1</string>
+  <key>readme</key><string>Uploads files to $REPO_URL, which GitHub Pages serves at $BASE_URL, and copies the URL.
+
+Type $ALFRED_KEYWORD to upload whatever is selected in Finder, or $ALFRED_KEYWORD followed by a path. Shift+Return copies ![](url) markdown instead of the bare URL. You can also select files in Finder and pick the "Upload to GitHub Pages" file action.
+
+A notification says when the URL is copied and another when it is live, usually about a minute later. Uploading the same file twice gives the same URL. GitHub rejects files over 100 MB.
+
+The workflow runs $self.</string>
   <key>connections</key>
   <dict>
     <key>$trigger_uid</key>
@@ -283,7 +296,7 @@ install_alfred() {
         <key>concurrently</key><false/>
         <key>escaping</key><integer>0</integer>
         <key>queuemode</key><integer>1</integer>
-        <key>script</key><string>"$self" --notify \${gifhost_markdown:+--markdown} "\$@"</string>
+        <key>script</key><string>"$self" --notify \${cdn_markdown:+--markdown} "\$@"</string>
         <key>scriptargtype</key><integer>1</integer>
         <key>scriptfile</key><string></string>
         <key>type</key><integer>0</integer>
@@ -292,24 +305,33 @@ install_alfred() {
   </array>
   <key>uidata</key>
   <dict>
-    <key>$trigger_uid</key>
-    <dict><key>xpos</key><real>50</real><key>ypos</key><real>50</real></dict>
     <key>$keyword_uid</key>
-    <dict><key>xpos</key><real>50</real><key>ypos</key><real>200</real></dict>
+    <dict>
+      <key>note</key><string>Shows the Finder selection, or a typed path, with its size</string>
+      <key>xpos</key><real>50</real><key>ypos</key><real>50</real>
+    </dict>
+    <key>$trigger_uid</key>
+    <dict>
+      <key>note</key><string>Upload files picked from Alfred's file actions</string>
+      <key>xpos</key><real>50</real><key>ypos</key><real>200</real>
+    </dict>
     <key>$script_uid</key>
-    <dict><key>xpos</key><real>300</real><key>ypos</key><real>50</real></dict>
+    <dict>
+      <key>note</key><string>Commit, push, copy the URL, and notify when Pages serves it</string>
+      <key>xpos</key><real>300</real><key>ypos</key><real>125</real>
+    </dict>
   </dict>
 </dict>
 </plist>
 EOF
   plutil -lint -s "$build/info.plist" || die "generated an invalid info.plist in $build"
-  (cd "$build" && zip -q gifhost.alfredworkflow info.plist)
-  open "$build/gifhost.alfredworkflow"
-  log "Opened $build/gifhost.alfredworkflow; click Import in Alfred."
+  (cd "$build" && zip -q cdn.alfredworkflow info.plist icon.png)
+  open "$build/cdn.alfredworkflow"
+  log "Opened $build/cdn.alfredworkflow; click Import in Alfred."
 }
 
 main() {
-  local files=() alfred_files
+  local files=() tab_separated
   while (( $# )); do
     case "$1" in
       -m|--markdown) markdown=true ;;
@@ -320,7 +342,7 @@ main() {
       -h|--help) usage; return ;;
       --) shift; files+=("$@"); break ;;
       -*) usage >&2; exit 2 ;;
-      *) IFS=$'\t' read -r -a alfred_files <<<"$1"; files+=("${alfred_files[@]}") ;;
+      *) IFS=$'\t' read -r -a tab_separated <<<"$1"; files+=("${tab_separated[@]}") ;;
     esac
     shift
   done
