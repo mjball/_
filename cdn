@@ -81,15 +81,97 @@ acquire_lock() {
   trap "rmdir '$lock'" EXIT
 }
 
+ADJECTIVES=(
+  agile airy amber ample amused antique apt arctic ardent artful astute atomic august avid azure
+  balmy bashful beaming bendy blissful blithe bold bonny bouncy brainy brave breezy brief bright
+  brisk bubbly bumpy buoyant busy calm candid canny caring cheeky cheerful cheery chill chipper
+  chirpy chunky civic classic clean clear clever cloudy coastal cobalt comfy cosmic cozy crafty
+  crimson crisp crunchy cuddly curious curly dainty dandy dapper daring dashing dazzling deft
+  dewy dizzy dreamy droll dusky dusty eager early earnest easy elated electric elegant elfin epic
+  even exact fabled fabulous fair faithful famous fancy fearless feisty festive fiery fine first
+  fizzy flashy fleet floral fluffy flying fond frank free fresh frilly frisky frosty frothy
+  fruity funky fuzzy gallant gentle giddy gifted gilded glad glassy gleaming glossy glowing
+  golden goofy graceful grand grassy grateful grinning groovy gusty hale handy happy hardy hasty
+  hazy hearty helpful heroic hidden hilly honest honeyed hopeful hoppy humble humming icy ideal
+  idle indigo inky jade jammy jaunty jazzy jingly jolly jovial joyful juicy jumbo jumpy keen kind
+  kindly kooky lanky lavish lazy leafy leggy lemony lilac limber lively lofty loopy loyal lucid
+  lucky lunar lush magic major maple marbled mellow merry mighty milky mint minty misty modern
+  modest moony mossy mystic nautical neat neon nifty nimble nippy noble nordic novel nutty oaken
+  opal orbital ornate pastel peachy pebbly peppy perfect perky pert piney pink placid plucky plum
+  plush polar polite poppy posh prime proud puffy punchy pure quaint quick quiet quilted quirky
+  rad radiant rainy rapid rare ready regal rocky roomy rosy rowdy royal ruby rustic rusty sage
+  salty sandy sassy savvy scarlet scrappy serene shady shaggy sharp shimmery shiny silent silky
+  silly silver simple sincere sleek sleepy slick slinky smart smiley smooth snappy snazzy snowy
+  snug soft solar solid sonic sparkly speedy spicy spiffy sporty spotted spry spunky squishy
+  stable starry steady steamy stellar stoic stormy striped stripy sturdy subtle sudsy sugary
+  sunny super swift swirly tame tangy tasty tawny teal tender thrifty tidal tidy tiny toasty
+  topaz tranquil tropical trusty tufty tuned tweedy twinkly twisty upbeat urban valiant vast
+  velvet velvety verdant vintage violet vivid wacky warm wavy whimsical wiggly wild windy winged
+  wiry wise wispy witty wonky wooden woolly young yummy zany zealous zen zesty zingy zippy)
+
+ANIMALS=(
+  aardvark adder airedale akita albacore alpaca anchovy anemone ant anteater antelope ape asp
+  baboon badger barnacle basilisk bass bat beagle bear bee beetle bird bison blowfish bluebird
+  bluegill bluejay boa boar bobcat bonefish boxer bream buck buffalo bug bull bulldog bullfrog
+  bunny burro buzzard caiman calf camel cardinal caribou cat catfish chamois cheetah chicken
+  chimp chipmunk cicada civet clam cobra cockatoo cod collie colt condor coral corgi cougar cow
+  coyote crab crane crappie crawdad crayfish cricket crow cub deer dingo dinosaur doberman dodo
+  doe dog dogfish dolphin donkey dory dove dragon drake drum duck duckling eagle eel eft egret
+  elephant elf elk emu ewe falcon fawn ferret filly finch firefly fish flamingo flounder fly foal
+  fowl fox foxhound frog gannet gar garfish gator gazelle gecko gibbon giraffe glowworm gnu goat
+  goldfish goose gopher gorilla goshawk grackle griffon grizzly grouper grouse gull guppy haddock
+  halibut hamster hare hawk hedgehog hen heron herring hippo hog honeybee hornet horse hound
+  humpback husky hyena ibex iguana imp impala jackal jaguar jawfish jay jaybird joey kangaroo
+  katydid killdeer kingfish kit kite kitten kiwi koala kodiak koi krill labrador lacewing
+  ladybird ladybug lamb lamprey lark lemming lemur leopard liger lion lioness lionfish lizard
+  llama lobster locust longhorn loon lynx macaque macaw mackerel magpie mako malamute mallard
+  mammoth manatee mantis marlin marmoset marmot marten martin mastiff mastodon mayfly meerkat
+  mink minnow moccasin mole molly monarch mongoose monkey monkfish moose moray mosquito moth
+  mouse mule mullet muskox muskrat mustang narwhal newt oarfish ocelot octopus opossum orca
+  oriole oryx osprey ostrich owl ox oyster panda pangolin panther parakeet parrot peacock pegasus
+  pelican penguin perch pheasant phoenix pig pigeon piglet pika pipefish piranha platypus polecat
+  polliwog pony poodle porpoise possum prawn pug puma pup python quagga quail quetzal rabbit
+  raccoon ram raptor rat rattler raven ray redbird redfish reindeer rhino ringtail robin rooster
+  sailfish salmon sawfish sawfly scorpion sculpin seagull seahorse seal seasnail serval shad
+  shark sheep sheepdog shiner shrew shrimp silkworm skink skunk skylark sloth slug snail snake
+  snapper snipe sole spaniel sparrow spider squid squirrel stag stallion starfish starling
+  stingray stork sturgeon sunbird sunfish swan swift tadpole tahr tapir tarpon teal termite
+  terrapin terrier tetra thrush tiger titmouse toad tomcat tortoise toucan treefrog trout tuna
+  turkey turtle unicorn urchin vervet viper vulture wahoo wallaby walleye walrus warthog wasp
+  weasel whale whippet wildcat wolf wombat woodcock worm wren yak yeti zebra)
+
+words_for_digest() {
+  local hex="$1" first second animal
+  first=$(( 0x${hex:0:8} % ${#ADJECTIVES[@]} ))
+  second=$(( 0x${hex:8:8} % (${#ADJECTIVES[@]} - 1) ))
+  if (( second >= first )); then second=$((second + 1)); fi
+  animal=$(( 0x${hex:16:8} % ${#ANIMALS[@]} ))
+  printf '%s-%s-%s' "${ADJECTIVES[first]}" "${ADJECTIVES[second]}" "${ANIMALS[animal]}"
+}
+
+blob_already_named() {
+  local name="$1" i
+  for (( i = 0; i < ${#names[@]}; i++ )); do
+    if [[ "${names[i]}" == "$name" ]]; then printf '%s' "${blobs[i]}"; return; fi
+  done
+  git -C "$CLONE_DIR" rev-parse -q --verify "HEAD:$name" 2>/dev/null || true
+}
+
 published_name() {
-  local file="$1" base ext slug digest
-  base="$(basename "$file")"
-  [[ "$base" == *.* ]] || die "$base has no extension, so Pages can't pick a content type"
-  ext="$(tr '[:upper:]' '[:lower:]' <<<"${base##*.}")"
-  slug="$(iconv -f UTF-8 -t ASCII//TRANSLIT <<<"${base%.*}" 2>/dev/null \
-    | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//' || true)"
-  digest="$(shasum -a 256 "$file" | cut -c1-7)"
-  printf '%s-%s.%s' "${slug:-file}" "$digest" "$ext"
+  local file="$1" blob="$2" ext digest name owner attempt=0
+  ext="$(basename "$file")"
+  ext="$(tr '[:upper:]' '[:lower:]' <<<"${ext##*.}")"
+  digest="$(shasum -a 256 "$file" | cut -c1-64)"
+  while true; do
+    name="$(words_for_digest "$digest").$ext"
+    owner="$(blob_already_named "$name")"
+    if [[ -z "$owner" || "$owner" == "$blob" ]]; then
+      printf '%s' "$name"
+      return
+    fi
+    attempt=$((attempt + 1))
+    digest="$(printf '%s:%d' "$digest" "$attempt" | shasum -a 256 | cut -c1-64)"
+  done
 }
 
 wait_until_live() {
@@ -106,12 +188,12 @@ wait_until_live() {
 }
 
 upload() {
-  local files=("$@") names=() urls=() clip=() new=() file size i
+  local files=("$@") names=() blobs=() urls=() clip=() new=() file size i
   for file in "${files[@]}"; do
     [[ -f "$file" ]] || die "no such file: $file"
+    [[ "$(basename "$file")" == *.* ]] || die "$(basename "$file") has no extension, so Pages can't pick a content type"
     size="$(stat -f%z "$file")"
     (( size <= MAX_BYTES )) || die "$(basename "$file") is $((size / 1048576)) MB, and GitHub rejects files over 100 MB"
-    names+=("$(published_name "$file")")
   done
 
   ensure_clone
@@ -119,7 +201,13 @@ upload() {
   git -C "$CLONE_DIR" pull -q --ff-only
 
   for i in "${!files[@]}"; do
-    if ! git -C "$CLONE_DIR" cat-file -e "HEAD:${names[i]}" 2>/dev/null; then
+    blobs+=("$(git -C "$CLONE_DIR" hash-object --stdin <"${files[i]}")")
+    names+=("$(published_name "${files[i]}" "${blobs[i]}")")
+  done
+
+  for i in "${!files[@]}"; do
+    if ! git -C "$CLONE_DIR" cat-file -e "HEAD:${names[i]}" 2>/dev/null \
+      && [[ " ${new[*]-} " != *" ${names[i]} "* ]]; then
       cp "${files[i]}" "$CLONE_DIR/${names[i]}"
       git -C "$CLONE_DIR" add --sparse -- "${names[i]}"
       new+=("${names[i]}")

@@ -6,11 +6,11 @@ Files are uploaded with [`cdn`](cdn), which commits them here, copies the URL an
 
 ```bash
 ln -s ~/.local/share/cdn/_/cdn ~/.local/bin/cdn   # after the first run clones this repo
-cdn party-parrot.gif          # copies https://mjball.github.io/_/party-parrot-1a2b3c4.gif
-cdn -m demo.gif               # copies ![](https://mjball.github.io/_/demo-5d6e7f8.gif)
+cdn party-parrot.gif          # copies https://mjball.github.io/_/clean-slinky-bat.gif
+cdn -m demo.gif               # copies ![](https://mjball.github.io/_/super-ruby-anchovy.gif)
 cdn --install-alfred          # adds the cdn keyword and an "Upload to GitHub Pages" file action to Alfred
 ```
 
 In Alfred, `cdn` uploads whatever is selected in Finder, and `cdn <path>` uploads a typed path. Shift+Return copies markdown.
 
-Names are `<slugified name>-<first 7 hex chars of the SHA-256>.<ext>`, so uploading the same file twice gives the same URL. GitHub rejects files over 100 MB.
+Names are two adjectives and an animal picked from the file's SHA-256, like `clean-slinky-bat.gif`, so uploading the same file twice gives the same URL. If a different file already has that name, the next part of the hash picks another one. GitHub rejects files over 100 MB.
