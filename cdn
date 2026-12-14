@@ -18,6 +18,7 @@ GITHUB_QUALITY=80
 GITHUB_FALLBACK_QUALITY=70
 LIVE_TIMEOUT_SECONDS=300
 EXPECTED_DEPLOY_SECONDS=45
+MAX_FRAMES=3600
 SITE_DIR=docs
 SPARSE_PATTERNS=('/cdn' '/alfred/' '/index.tsv' '/README.md' "/$SITE_DIR/.nojekyll")
 DIED=3
@@ -70,21 +71,22 @@ cleanup() {
   local child
   for child in $(jobs -p); do kill "$child" 2>/dev/null || true; done
   if [[ -n "$work_dir" && "$(basename "$work_dir")" == cdn.* ]]; then rm -r -- "$work_dir"; fi
-  if $lock_held; then rmdir "$CLONE_DIR.lock"; fi
+  if $lock_held; then release_lock; fi
 }
 
 trap 'on_error "$?" "$BASH_COMMAND"' ERR
 trap cleanup EXIT
 
 write_status() {
-  local stage="$1" message="$2" percent="$3" results="$4"
+  local stage="$1" message="$2" percent="$3" results="$4" tmp
   mkdir -p "$STATE_DIR"
+  tmp="$(mktemp "$STATUS_FILE.XXXXXX")"
   jq -n --arg stage "$stage" --arg label "$job_label" --arg message "$message" \
     --argjson percent "$percent" --argjson pid "$$" --argjson started "$job_started" \
     --argjson updated "$(date +%s)" --argjson results "$results" \
     '{stage: $stage, label: $label, message: $message, percent: $percent, pid: $pid,
-      started: $started, updated: $updated, results: $results}' >"$STATUS_FILE.tmp"
-  mv -f "$STATUS_FILE.tmp" "$STATUS_FILE"
+      started: $started, updated: $updated, results: $results}' >"$tmp"
+  mv -f "$tmp" "$STATUS_FILE"
 }
 
 progress_bar() {
@@ -155,13 +157,46 @@ ensure_sparse_patterns() {
 }
 
 acquire_lock() {
-  local attempts=0
+  local holder
   until mkdir "$CLONE_DIR.lock" 2>/dev/null; do
-    if (( attempts > 600 )); then die "another upload holds $CLONE_DIR.lock; remove it if none is running"; fi
-    attempts=$((attempts + 1))
+    holder="$(cat "$CLONE_DIR.lock/pid" 2>/dev/null || true)"
+    if [[ -n "$holder" ]] && ! kill -0 "$holder" 2>/dev/null; then
+      log "cdn: removing the lock left by process $holder, which has exited"
+      rm -f -- "$CLONE_DIR.lock/pid"
+      rmdir "$CLONE_DIR.lock" 2>/dev/null || true
+      continue
+    fi
     sleep 1
   done
+  printf '%s\n' "$$" >"$CLONE_DIR.lock/pid"
   lock_held=true
+}
+
+release_lock() {
+  rm -f -- "$CLONE_DIR.lock/pid"
+  rmdir "$CLONE_DIR.lock"
+  lock_held=false
+}
+
+sync_clone() {
+  if [[ -d "$CLONE_DIR/.git/rebase-merge" || -d "$CLONE_DIR/.git/rebase-apply" ]]; then
+    git -C "$CLONE_DIR" rebase --abort || true
+  fi
+  mkdir -p "$CLONE_DIR/.git/info"
+  printf 'index.tsv merge=union\n' >"$CLONE_DIR/.git/info/attributes"
+  git -C "$CLONE_DIR" fetch -q origin main
+  git -C "$CLONE_DIR" reset -q --hard origin/main
+  git -C "$CLONE_DIR" clean -fdq
+}
+
+push_upload() {
+  if git -C "$CLONE_DIR" push -q origin HEAD:main; then return; fi
+  git -C "$CLONE_DIR" fetch -q origin main
+  if ! git -C "$CLONE_DIR" rebase -q origin/main; then
+    git -C "$CLONE_DIR" rebase --abort || true
+    die "couldn't combine this upload with ones pushed from elsewhere; try again"
+  fi
+  git -C "$CLONE_DIR" push -q origin HEAD:main
 }
 
 ADJECTIVES=(
@@ -282,27 +317,31 @@ extract_frames() {
           progress $(( from + (to - from) * value / total )) "Extracting frames: $value of $total"
         fi
       done \
-    || die "ffmpeg couldn't read $(basename "$source"): $(grep -v 'non monotonically' "$dir.log" | tail -1)"
+    || die "ffmpeg couldn't read $(basename "$source"): $({ grep -v 'non monotonically' "$dir.log" || true; } | tail -1)"
 }
 
 encode_webp() {
-  local dir="$1" quality="$2" out="$3" counter="$4" durations=() frames=() args=() duration i
+  local dir="$1" quality="$2" out="$3" durations=() frames=() duration i
+  trap - ERR
+  set +e
   frames=("$dir"/*.png)
   while IFS= read -r duration; do durations+=("$duration"); done <"$work_dir/durations"
-  for (( i = 0; i < ${#frames[@]}; i++ )); do
-    args+=(-d "${durations[i]}" "${frames[i]}")
-  done
-  img2webp -loop 0 -lossy -q "$quality" -m 4 -v "${args[@]}" -o "$out" 2>&1 \
-    | awk -v counter="$counter" '/^Added frame/ { n++; if (n % 3 == 0) { print n > counter; close(counter) } } END { print n > counter }'
+  {
+    printf '%s\n' -loop 0 -lossy -q "$quality" -m 4 -v
+    for (( i = 0; i < ${#frames[@]}; i++ )); do printf '%s\n' -d "${durations[i]}" "${frames[i]}"; done
+    printf '%s\n' -o "$out"
+  } >"$out.args"
+  img2webp "$out.args" >"$out.log" 2>&1
 }
 
 encode_in_parallel() {
-  local frames="$1" from="$2" to="$3" message="$4" pids=() counters=() i done_frames alive count status
+  local frames="$1" from="$2" to="$3" message="$4" pids=() logs=() i done_frames alive count status
   shift 4
   while (( $# )); do
-    encode_webp "$1" "$2" "$3" "$3.count" &
+    rm -f -- "$3.log"
+    encode_webp "$1" "$2" "$3" &
     pids+=("$!")
-    counters+=("$3.count")
+    logs+=("$3.log")
     shift 3
   done
   while true; do
@@ -310,7 +349,7 @@ encode_in_parallel() {
     done_frames=0
     for (( i = 0; i < ${#pids[@]}; i++ )); do
       if kill -0 "${pids[i]}" 2>/dev/null; then alive=true; fi
-      count="$(cat "${counters[i]}" 2>/dev/null || echo 0)"
+      count="$(grep -c '^Added frame' "${logs[i]}" 2>/dev/null || true)"
       done_frames=$(( done_frames + ${count:-0} ))
     done
     progress $(( from + (to - from) * done_frames / (frames * ${#pids[@]}) )) \
@@ -321,9 +360,22 @@ encode_in_parallel() {
   for (( i = 0; i < ${#pids[@]}; i++ )); do
     status=0
     wait "${pids[i]}" || status=$?
-    if [[ "$status" == "$DIED" ]]; then exit "$DIED"; fi
-    if [[ "$status" != 0 ]]; then die "img2webp failed with status $status; details in $LOG_FILE"; fi
+    if [[ "$status" != 0 ]]; then
+      cat "${logs[i]}" >&2 || true
+      die "img2webp failed: $(tail -1 "${logs[i]}" 2>/dev/null || true)"
+    fi
   done
+}
+
+ensure_room_for_frames() {
+  local source="$1" count="$2" pixels needed_kb free_kb
+  pixels="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x "$source" \
+    | awk -Fx '{ print $1 * $2 }')"
+  needed_kb=$(( count * pixels * 4 * 2 / 1024 ))
+  free_kb="$(df -k "$work_dir" | awk 'NR == 2 { print $4 }')"
+  if (( needed_kb > free_kb )); then
+    die "converting $(basename "$source") needs about $(format_size $(( needed_kb * 1024 ))) of temporary space, and only $(format_size $(( free_kb * 1024 ))) is free"
+  fi
 }
 
 scaled_width_to_fit() {
@@ -340,6 +392,10 @@ convert_to_webp() {
   frame_durations_ms "$source" >"$work_dir/durations"
   durations_count="$(wc -l <"$work_dir/durations" | tr -d ' ')"
   (( durations_count > 0 )) || die "$(basename "$source") has no video frames"
+  if (( durations_count > MAX_FRAMES )); then
+    die "$(basename "$source") has $durations_count frames; trim it to $MAX_FRAMES or fewer (a minute at 60 fps) first"
+  fi
+  ensure_room_for_frames "$source" "$durations_count"
   extract_frames "$source" "$full_frames" "" "$durations_count" 2 15
   frames="$(find "$full_frames" -name '*.png' | wc -l | tr -d ' ')"
   if [[ "$frames" != "$durations_count" ]]; then
@@ -360,7 +416,7 @@ convert_to_webp() {
 
   encode_in_parallel "$frames" 70 78 "Encoding at quality $GITHUB_FALLBACK_QUALITY" \
     "$full_frames" "$GITHUB_FALLBACK_QUALITY" "$github_out"
-  source_width="$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of default=nw=1:nk=1 "$source")"
+  source_width="$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of default=nw=1:nk=1 "$full_frames/000001.png")"
   width="$source_width"
   while true; do
     bytes="$(file_size "$github_out")"
@@ -491,8 +547,7 @@ upload() {
   progress 0 "Getting ready"
   ensure_clone
   acquire_lock
-  git -C "$CLONE_DIR" reset -q --hard HEAD
-  git -C "$CLONE_DIR" pull -q --rebase
+  sync_clone
   ensure_sparse_patterns
   work_dir="$(mktemp -d -t cdn)"
 
@@ -505,25 +560,26 @@ upload() {
     progress 86 "Pushing to GitHub"
     git -C "$CLONE_DIR" add --sparse -- index.tsv
     git -C "$CLONE_DIR" commit -q -m "Add ${batch_names[*]}"
-    if ! git -C "$CLONE_DIR" push -q origin HEAD:main; then
-      git -C "$CLONE_DIR" pull -q --rebase
-      git -C "$CLONE_DIR" push -q origin HEAD:main
-    fi
+    push_upload
+    git -C "$CLONE_DIR" update-index -q --refresh || true
     git -C "$CLONE_DIR" sparse-checkout reapply
   fi
-  rmdir "$CLONE_DIR.lock"
-  lock_held=false
+  release_lock
 
   jq -r '.[] | select(.primary) | .url' <<<"$results" | copy_links
   while IFS= read -r file; do urls+=("$file"); done < <(jq -r '.[].url' <<<"$results")
-  if (( ${#batch_names[@]} )) && $wait_for_live; then wait_until_live "${urls[@]}"; fi
+  if $wait_for_live; then
+    wait_until_live "${urls[@]}"
+    write_status done "Live" 100 "$results"
+  else
+    write_status done "Pushed; Pages serves it in about a minute" 100 "$results"
+  fi
   end_progress_line
-  write_status done "Live" 100 "$results"
 
   jq -r '.[] | "\(.label)\t\(.bytes)\t\(.url)"' <<<"$results" | while IFS=$'\t' read -r label size file; do
     log "$label, $(format_size "$size"): $file"
   done
-  if (( $(jq length <<<"$results") > 1 )); then log "Copied the GitHub-size link."; fi
+  if jq -e 'any(.[]; .primary | not)' <<<"$results" >/dev/null; then log "Copied the GitHub-size link."; fi
   printf '%s\n' "${urls[@]}"
 }
 
@@ -620,7 +676,7 @@ reopen_alfred() {
 }
 
 alfred_run() {
-  local primary
+  local primary copied
   if [[ "${cdn_action:-}" == copy ]]; then
     printf '%s\n' "$@" | copy_links
     printf 'Copied %s' "$1"
@@ -629,8 +685,11 @@ alfred_run() {
   reopen_alfred &
   upload "$@" >&2
   primary="$(jq -r '[.results[] | select(.primary)][0].url' "$STATUS_FILE")"
-  if (( $(jq '.results | length' "$STATUS_FILE") > 1 )); then
-    printf 'Live and copied: %s (fits GitHub). Type cdn for the full-quality link.' "$primary"
+  copied="$(jq '[.results[] | select(.primary)] | length' "$STATUS_FILE")"
+  if jq -e 'any(.results[]; .primary | not)' "$STATUS_FILE" >/dev/null; then
+    printf 'Live and copied %s link(s), sized to fit GitHub. Type cdn for the full-quality links.' "$copied"
+  elif (( copied > 1 )); then
+    printf 'Live and copied %s links.' "$copied"
   else
     printf 'Live and copied: %s' "$primary"
   fi
@@ -667,7 +726,12 @@ main() {
       -h|--help) usage; return ;;
       --) shift; files+=("$@"); break ;;
       -*) usage >&2; exit 2 ;;
-      *) IFS=$'\t' read -r -a tab_separated <<<"$1"; files+=("${tab_separated[@]}") ;;
+      *)
+        if [[ -n "$1" ]]; then
+          IFS=$'\t' read -r -a tab_separated <<<"$1"
+          files+=("${tab_separated[@]}")
+        fi
+        ;;
     esac
     shift
   done
