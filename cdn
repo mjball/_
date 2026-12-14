@@ -7,6 +7,7 @@ REPO="${CDN_REPO:-_}"
 STATE_DIR="${CDN_STATE_DIR:-$HOME/.local/share/cdn}"
 CLONE_DIR="${CDN_DIR:-$STATE_DIR/$REPO}"
 STATUS_FILE="$STATE_DIR/status.json"
+LOCK_FILE="$STATE_DIR/upload.lock"
 LOG_FILE="$HOME/Library/Logs/cdn.log"
 BASE_URL="https://$GITHUB_USER.github.io/$REPO"
 REPO_URL="https://github.com/$GITHUB_USER/$REPO"
@@ -112,7 +113,11 @@ end_progress_line() {
 }
 
 format_size() {
-  awk -v bytes="$1" 'BEGIN { if (bytes < 1e6) printf "%d KB", (bytes + 999) / 1e3; else printf "%.1f MB", bytes / 1e6 }'
+  awk -v bytes="$1" 'BEGIN {
+    if (bytes < 1e6) printf "%d KB", (bytes + 999) / 1e3
+    else if (bytes < 1e9) printf "%.1f MB", bytes / 1e6
+    else printf "%.1f GB", bytes / 1e9
+  }'
 }
 
 file_size() { stat -f%z "$1"; }
@@ -157,24 +162,13 @@ ensure_sparse_patterns() {
 }
 
 acquire_lock() {
-  local holder
-  until mkdir "$CLONE_DIR.lock" 2>/dev/null; do
-    holder="$(cat "$CLONE_DIR.lock/pid" 2>/dev/null || true)"
-    if [[ -n "$holder" ]] && ! kill -0 "$holder" 2>/dev/null; then
-      log "cdn: removing the lock left by process $holder, which has exited"
-      rm -f -- "$CLONE_DIR.lock/pid"
-      rmdir "$CLONE_DIR.lock" 2>/dev/null || true
-      continue
-    fi
-    sleep 1
-  done
-  printf '%s\n' "$$" >"$CLONE_DIR.lock/pid"
+  mkdir -p "$STATE_DIR"
+  until shlock -p "$$" -f "$LOCK_FILE"; do sleep 1; done
   lock_held=true
 }
 
 release_lock() {
-  rm -f -- "$CLONE_DIR.lock/pid"
-  rmdir "$CLONE_DIR.lock"
+  rm -f -- "$LOCK_FILE"
   lock_held=false
 }
 
@@ -185,8 +179,8 @@ sync_clone() {
   mkdir -p "$CLONE_DIR/.git/info"
   printf 'index.tsv merge=union\n' >"$CLONE_DIR/.git/info/attributes"
   git -C "$CLONE_DIR" fetch -q origin main
-  git -C "$CLONE_DIR" reset -q --hard origin/main
-  git -C "$CLONE_DIR" clean -fdq
+  git -C "$CLONE_DIR" checkout -q -f -B main origin/main
+  git -C "$CLONE_DIR" clean -fdq -- "$SITE_DIR" index.tsv
 }
 
 push_upload() {
@@ -368,10 +362,14 @@ encode_in_parallel() {
 }
 
 ensure_room_for_frames() {
-  local source="$1" count="$2" pixels needed_kb free_kb
-  pixels="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x "$source" \
-    | awk -Fx '{ print $1 * $2 }')"
-  needed_kb=$(( count * pixels * 4 * 2 / 1024 ))
+  local source="$1" count="$2" middle sample_bytes needed_kb free_kb
+  middle="$(awk '{ total += $1 } END { printf "%.3f", total / 2000 }' "$work_dir/durations")"
+  ffmpeg -nostdin -loglevel error -y -ss "$middle" -i "$source" -frames:v 1 -compression_level 1 \
+    "$work_dir/sample.png" 2>/dev/null || return 0
+  [[ -f "$work_dir/sample.png" ]] || return 0
+  sample_bytes="$(file_size "$work_dir/sample.png")"
+  rm -f -- "$work_dir/sample.png"
+  needed_kb=$(( count * sample_bytes * 3 / 1024 ))
   free_kb="$(df -k "$work_dir" | awk 'NR == 2 { print $4 }')"
   if (( needed_kb > free_kb )); then
     die "converting $(basename "$source") needs about $(format_size $(( needed_kb * 1024 ))) of temporary space, and only $(format_size $(( free_kb * 1024 ))) is free"
@@ -729,7 +727,7 @@ main() {
       *)
         if [[ -n "$1" ]]; then
           IFS=$'\t' read -r -a tab_separated <<<"$1"
-          files+=("${tab_separated[@]}")
+          files+=(${tab_separated[@]+"${tab_separated[@]}"})
         fi
         ;;
     esac
