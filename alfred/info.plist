@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>bundleid</key><string>com.mjball.cdn</string>
+  <key>name</key><string>cdn</string>
+  <key>description</key><string>Upload images and videos to GitHub Pages and copy a hotlink</string>
+  <key>category</key><string>Tools</string>
+  <key>createdby</key><string>Matt Ball</string>
+  <key>webaddress</key><string>https://github.com/mjball/_</string>
+  <key>version</key><string>2.0</string>
+  <key>readme</key><string>Uploads files to https://github.com/mjball/_, which GitHub Pages serves at https://mjball.github.io/_, and copies the URL.
+
+Type cdn to upload whatever is selected in Finder, or cdn followed by a path. Shift+Return copies ![](url) markdown instead of the bare URL. You can also select files in Finder and pick the "Upload to GitHub Pages" file action.
+
+GIFs and videos become animated WebP at quality 90. When that's over the ~5 MB cap of GitHub's image proxy, a second copy sized to fit is uploaded too, and that's the link copied. While it works, Alfred shows a progress bar under cdn; a notification says when it's live, and cdn then lists every link for copying.
+
+The workflow runs ~/.local/bin/cdn, a link to the cdn script in the repo. Errors are logged to ~/Library/Logs/cdn.log.</string>
+  <key>connections</key>
+  <dict>
+    <key>EF023102-B72F-41DE-90A6-996319EB239C</key>
+    <array>
+      <dict>
+        <key>destinationuid</key><string>49491346-BC68-4B94-A1AB-7FC8637C940D</string>
+        <key>modifiers</key><integer>0</integer>
+        <key>modifiersubtext</key><string></string>
+        <key>vitoclose</key><false/>
+      </dict>
+    </array>
+    <key>A2AF531B-D7E1-4B29-8219-C3FBC6DB02E7</key>
+    <array>
+      <dict>
+        <key>destinationuid</key><string>49491346-BC68-4B94-A1AB-7FC8637C940D</string>
+        <key>modifiers</key><integer>0</integer>
+        <key>modifiersubtext</key><string></string>
+        <key>vitoclose</key><false/>
+      </dict>
+    </array>
+    <key>49491346-BC68-4B94-A1AB-7FC8637C940D</key>
+    <array>
+      <dict>
+        <key>destinationuid</key><string>98481250-83D7-4F73-9461-A1EC2A670D43</string>
+        <key>modifiers</key><integer>0</integer>
+        <key>modifiersubtext</key><string></string>
+        <key>vitoclose</key><false/>
+      </dict>
+    </array>
+  </dict>
+  <key>objects</key>
+  <array>
+    <dict>
+      <key>type</key><string>alfred.workflow.input.scriptfilter</string>
+      <key>uid</key><string>EF023102-B72F-41DE-90A6-996319EB239C</string>
+      <key>version</key><integer>3</integer>
+      <key>config</key>
+      <dict>
+        <key>alfredfiltersresults</key><false/>
+        <key>argumenttreatemptyqueryasnil</key><true/>
+        <key>argumenttype</key><integer>1</integer>
+        <key>escaping</key><integer>0</integer>
+        <key>keyword</key><string>cdn</string>
+        <key>queuedelaycustom</key><integer>3</integer>
+        <key>queuedelayimmediatelyinitially</key><true/>
+        <key>queuedelaymode</key><integer>0</integer>
+        <key>queuemode</key><integer>1</integer>
+        <key>runningsubtext</key><string>Reading the Finder selection...</string>
+        <key>script</key><string>"$HOME/.local/bin/cdn" --alfred-items "$1"</string>
+        <key>scriptargtype</key><integer>1</integer>
+        <key>scriptfile</key><string></string>
+        <key>subtext</key><string>Upload the Finder selection, or a path you type</string>
+        <key>title</key><string>Upload to GitHub Pages</string>
+        <key>type</key><integer>0</integer>
+        <key>withspace</key><true/>
+      </dict>
+    </dict>
+    <dict>
+      <key>type</key><string>alfred.workflow.trigger.action</string>
+      <key>uid</key><string>A2AF531B-D7E1-4B29-8219-C3FBC6DB02E7</string>
+      <key>version</key><integer>1</integer>
+      <key>config</key>
+      <dict>
+        <key>acceptsmulti</key><integer>1</integer>
+        <key>filetypes</key>
+        <array>
+          <string>com.compuserve.gif</string>
+          <string>public.png</string>
+          <string>public.jpeg</string>
+          <string>public.heic</string>
+          <string>org.webmproject.webp</string>
+          <string>public.svg-image</string>
+          <string>public.mpeg-4</string>
+          <string>com.apple.m4v-video</string>
+          <string>com.apple.quicktime-movie</string>
+          <string>org.webmproject.webm</string>
+          <string>org.matroska.mkv</string>
+          <string>public.avi</string>
+          <string>public.mpeg</string>
+        </array>
+        <key>name</key><string>Upload to GitHub Pages</string>
+        <key>subtext</key><string>Copy a hotlink under mjball.github.io/_</string>
+      </dict>
+    </dict>
+    <dict>
+      <key>type</key><string>alfred.workflow.action.script</string>
+      <key>uid</key><string>49491346-BC68-4B94-A1AB-7FC8637C940D</string>
+      <key>version</key><integer>2</integer>
+      <key>config</key>
+      <dict>
+        <key>concurrently</key><false/>
+        <key>escaping</key><integer>0</integer>
+        <key>queuemode</key><integer>1</integer>
+        <key>script</key><string>"$HOME/.local/bin/cdn" --alfred-run "$@"</string>
+        <key>scriptargtype</key><integer>1</integer>
+        <key>scriptfile</key><string></string>
+        <key>type</key><integer>0</integer>
+      </dict>
+    </dict>
+    <dict>
+      <key>type</key><string>alfred.workflow.output.notification</string>
+      <key>uid</key><string>98481250-83D7-4F73-9461-A1EC2A670D43</string>
+      <key>version</key><integer>1</integer>
+      <key>config</key>
+      <dict>
+        <key>lastpathcomponent</key><false/>
+        <key>onlyshowifquerypopulated</key><true/>
+        <key>removeextension</key><false/>
+        <key>text</key><string>{query}</string>
+        <key>title</key><string>cdn</string>
+      </dict>
+    </dict>
+  </array>
+  <key>uidata</key>
+  <dict>
+    <key>EF023102-B72F-41DE-90A6-996319EB239C</key>
+    <dict>
+      <key>note</key><string>Shows upload progress, the last upload's links, and the Finder selection or a typed path</string>
+      <key>xpos</key><real>50</real><key>ypos</key><real>50</real>
+    </dict>
+    <key>A2AF531B-D7E1-4B29-8219-C3FBC6DB02E7</key>
+    <dict>
+      <key>note</key><string>Upload files picked from Alfred's file actions</string>
+      <key>xpos</key><real>50</real><key>ypos</key><real>200</real>
+    </dict>
+    <key>49491346-BC68-4B94-A1AB-7FC8637C940D</key>
+    <dict>
+      <key>note</key><string>Convert, commit, push and wait for Pages, or copy a link from the last upload</string>
+      <key>xpos</key><real>300</real><key>ypos</key><real>125</real>
+    </dict>
+    <key>98481250-83D7-4F73-9461-A1EC2A670D43</key>
+    <dict>
+      <key>note</key><string>Says when the upload is live, or why it failed</string>
+      <key>xpos</key><real>520</real><key>ypos</key><real>125</real>
+    </dict>
+  </dict>
+</dict>
+</plist>
