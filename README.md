@@ -2,7 +2,7 @@
 
 Hotlinkable images and animations, served by GitHub Pages from [`docs/`](docs) at `https://mjball.github.io/_/<file>`.
 
-Files are uploaded with [`cdn`](cdn), which commits them to `docs/`, copies the URL and waits for Pages to deploy. GIFs and videos become animated WebP at quality 90. When that's over the ~5 MB cap of GitHub's image proxy (camo), which applies to every external image in issues, PRs and comments, a second copy named `<name>-github.webp` is made to fit: quality 80, then 70, then a smaller picture. That copy is the one copied to the clipboard. Frame rate and frame timing are kept; audio is dropped.
+Files are uploaded with [`cdn`](cdn), which commits them to `docs/`, copies the URL and waits for Pages to deploy. GIFs and videos become animated WebP at quality 90. A GIF is also encoded as lossless WebP, which keeps every pixel, and that copy is used when it's smaller. That's often the case for a dithered GIF, because lossy WebP spends a lot of bytes on dither noise. When that's over the ~5 MB cap of GitHub's image proxy (camo), which applies to every external image in issues, PRs and comments, a second copy named `<name>-github.webp` is made to fit: quality 80, then 70, then a smaller picture. That copy is the one copied to the clipboard. Frame rate and frame timing are kept; audio is dropped.
 
 ```bash
 ln -s ~/.local/share/cdn/_/cdn ~/.local/bin/cdn   # after the first run clones this repo
