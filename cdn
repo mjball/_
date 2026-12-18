@@ -15,6 +15,7 @@ ALFRED_BUNDLE_ID="com.runningwithcrayons.Alfred"
 MAX_BYTES=$((100 * 1024 * 1024))
 GITHUB_IMAGE_BYTES=5000000
 FULL_QUALITY=90
+LOSSLESS=lossless
 GITHUB_QUALITY=80
 GITHUB_FALLBACK_QUALITY=70
 LIVE_TIMEOUT_SECONDS=300
@@ -39,8 +40,9 @@ Usage: cdn [options] FILE...
        cdn --install-alfred
 
 Uploads files to $REPO_URL and copies their $BASE_URL/... URLs.
-GIFs and videos become animated WebP at quality $FULL_QUALITY. When that's over GitHub's
-image proxy cap, a second copy sized to fit is uploaded too, and that's the one copied.
+GIFs and videos become animated WebP at quality $FULL_QUALITY, or lossless for a GIF when
+that's smaller. When that's over GitHub's image proxy cap, a second copy sized to fit is
+uploaded too, and that's the one copied.
 
   -m, --markdown        copy ![](url) instead of the bare URL
   -n, --no-wait         return without waiting for Pages to deploy
@@ -127,6 +129,8 @@ extension_of() {
   base="$(basename "$1")"
   tr '[:upper:]' '[:lower:]' <<<"${base##*.}"
 }
+
+is_gif() { [[ "$(extension_of "$1")" == gif ]]; }
 
 is_animation_source() {
   case "$(extension_of "$1")" in
@@ -287,7 +291,7 @@ manifest_names() {
 
 frame_durations_ms() {
   local source="$1" is_gif=0 rate
-  if [[ "$(extension_of "$source")" == gif ]]; then is_gif=1; fi
+  if is_gif "$source"; then is_gif=1; fi
   rate="$(ffprobe -v error -select_streams v:0 -show_entries stream=avg_frame_rate -of default=nw=1:nk=1 "$source")"
   ffprobe -v error -select_streams v:0 -show_entries frame=duration_time -of csv=p=0 "$source" \
     | awk -F, -v rate="$rate" -v is_gif="$is_gif" '
@@ -315,13 +319,14 @@ extract_frames() {
 }
 
 encode_webp() {
-  local dir="$1" quality="$2" out="$3" durations=() frames=() duration i
+  local dir="$1" quality="$2" out="$3" durations=() frames=() duration i mode=(-lossy -q "$2")
   trap - ERR
   set +e
+  if [[ "$quality" == "$LOSSLESS" ]]; then mode=(-lossless -q 75); fi
   frames=("$dir"/*.png)
   while IFS= read -r duration; do durations+=("$duration"); done <"$work_dir/durations"
   {
-    printf '%s\n' -loop 0 -lossy -q "$quality" -m 4 -v
+    printf '%s\n' -loop 0 "${mode[@]}" -m 4 -v
     for (( i = 0; i < ${#frames[@]}; i++ )); do printf '%s\n' -d "${durations[i]}" "${frames[i]}"; done
     printf '%s\n' -o "$out"
   } >"$out.args"
@@ -385,7 +390,7 @@ scaled_width_to_fit() {
 convert_to_webp() {
   local source="$1" full_out="$2" github_out="$3" frames durations_count width bytes attempt=0
   local source_width next_width best_width=0
-  local full_frames="$work_dir/frames-full"
+  local full_frames="$work_dir/frames-full" lossless_out="$work_dir/lossless.webp"
   progress 1 "Reading frame timing"
   frame_durations_ms "$source" >"$work_dir/durations"
   durations_count="$(wc -l <"$work_dir/durations" | tr -d ' ')"
@@ -402,9 +407,19 @@ convert_to_webp() {
     mv -f "$work_dir/durations.even" "$work_dir/durations"
   fi
 
-  encode_in_parallel "$frames" 15 70 "Encoding" \
-    "$full_frames" "$FULL_QUALITY" "$full_out" \
-    "$full_frames" "$GITHUB_QUALITY" "$github_out"
+  if is_gif "$source"; then
+    encode_in_parallel "$frames" 15 70 "Encoding" \
+      "$full_frames" "$FULL_QUALITY" "$full_out" \
+      "$full_frames" "$GITHUB_QUALITY" "$github_out" \
+      "$full_frames" "$LOSSLESS" "$lossless_out"
+    if (( $(file_size "$lossless_out") <= $(file_size "$full_out") )); then
+      mv -f "$lossless_out" "$full_out"
+    fi
+  else
+    encode_in_parallel "$frames" 15 70 "Encoding" \
+      "$full_frames" "$FULL_QUALITY" "$full_out" \
+      "$full_frames" "$GITHUB_QUALITY" "$github_out"
+  fi
 
   if (( $(file_size "$full_out") <= GITHUB_IMAGE_BYTES )); then
     rm -f -- "$github_out"
