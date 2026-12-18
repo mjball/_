@@ -306,6 +306,7 @@ frame_durations_ms() {
 
 extract_frames() {
   local source="$1" dir="$2" width="$3" total="$4" from="$5" to="$6" scale=() key value
+  if [[ -d "$dir" ]]; then rm -r -- "$dir"; fi
   mkdir -p "$dir"
   if [[ -n "$width" ]]; then scale=(-vf "scale=$width:-2:flags=lanczos"); fi
   ffmpeg -nostdin -nostats -loglevel error -y -i "$source" -an -fps_mode passthrough \
@@ -443,7 +444,6 @@ convert_to_webp() {
     next_width="$(scaled_width_to_fit "$width" "$bytes" "$source_width")"
     if (( next_width == width || (best_width > 0 && next_width <= best_width) )); then break; fi
     width="$next_width"
-    if [[ -d "$work_dir/frames-small" ]]; then rm -r -- "$work_dir/frames-small"; fi
     extract_frames "$source" "$work_dir/frames-small" "$width" "$frames" 78 80
     encode_in_parallel "$frames" 80 85 "Encoding at ${width}px wide" \
       "$work_dir/frames-small" "$GITHUB_FALLBACK_QUALITY" "$github_out"
