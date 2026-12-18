@@ -320,10 +320,10 @@ extract_frames() {
 }
 
 encode_webp() {
-  local dir="$1" quality="$2" out="$3" durations=() frames=() duration i mode=(-lossy -q "$2")
+  local dir="$1" quality="$2" out="$3" durations=() frames=() duration i mode=()
   trap - ERR
   set +e
-  if [[ "$quality" == "$LOSSLESS" ]]; then mode=(-lossless -q 75); fi
+  if [[ "$quality" == "$LOSSLESS" ]]; then mode=(-lossless -q 75); else mode=(-lossy -q "$quality"); fi
   frames=("$dir"/*.png)
   while IFS= read -r duration; do durations+=("$duration"); done <"$work_dir/durations"
   {
